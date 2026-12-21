@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+message: "If you use CIS-MACE, please cite the paper below."
+title: "CIS-MACE"
+type: software
+version: 0.1.0
+license: MIT
+authors:
+  - family-names: Hagai
+    given-names: Masaya
+    affiliation: "Department of Chemistry, Graduate School of Science, Nagoya University"
+  - family-names: Fujimoto
+    given-names: Kazuhiro J.
+    affiliation: "Department of Chemistry, Graduate School of Science, Nagoya University"
+  - family-names: Yanai
+    given-names: Takeshi
+    affiliation: "Department of Chemistry, Graduate School of Science, Nagoya University"
+preferred-citation:
+  type: article
+  title: "CIS-MACE: An Excited-State Machine-Learning Potential with an Explicit Electronic-State Representation"
+  authors:
+    - family-names: Hagai
+      given-names: Masaya
+    - family-names: Fujimoto
+      given-names: Kazuhiro J.
+    - family-names: Yanai
+      given-names: Takeshi
+  journal: "ChemRxiv"
+  year: 2026
+  doi: "10.26434/chemrxiv.15012995/v2"
+  url: "https://doi.org/10.26434/chemrxiv.15012995/v2"
+  notes: "Preprint"

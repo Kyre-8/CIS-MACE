@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cis-mace"
+version = "0.1.0"
+description = "CIS-MACE: an excited-state machine-learning potential with an explicit electronic-state representation"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+    {name = "Masaya Hagai"},
+    {name = "Kazuhiro J. Fujimoto"},
+    {name = "Takeshi Yanai"},
+]
+keywords = ["machine learning", "interatomic potential", "excited states", "TDDFT", "MACE", "spin-orbit coupling"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Scientific/Engineering :: Chemistry",
+]
+dependencies = [
+    "torch>=2.4",
+    "mace-torch==0.3.16",
+    "e3nn==0.4.4",
+    "numpy",
+    "ase",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+cueq-cu12 = ["cuequivariance>=0.13,<0.14", "cuequivariance-torch>=0.13,<0.14", "cuequivariance-ops-torch-cu12>=0.13,<0.14"]
+cueq-cu13 = ["cuequivariance>=0.13,<0.14", "cuequivariance-torch>=0.13,<0.14", "cuequivariance-ops-torch-cu13>=0.13,<0.14"]
+dev = ["pytest"]
+
+[project.scripts]
+cismace-predict = "cismace.cli:predict_main"
+cismace-train = "cismace.cli:train_main"
+
+[tool.setuptools.packages.find]
+include = ["cismace*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["pretrained: needs the released weights in weights/"]
+filterwarnings = ["ignore::FutureWarning", "ignore::DeprecationWarning", "ignore:The TorchScript type system:UserWarning"]
