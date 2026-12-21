@@ -41,9 +41,10 @@ def predict(model, molecules, gradients=(), triplets=None, batch_size=25):
     if triplets is None:
         triplets = getattr(model, "metadata", {}).get("triplets", True)
     cisd = getattr(model, "metadata", {}).get("cisd", False)
-    if cisd:
+    variational = bool(getattr(model, "ci_rank", 0))
+    if cisd or variational:
         if triplets or gradients:
-            raise ValueError("CIS(D) prediction currently supports singlet energies and optical properties")
+            raise ValueError("Post-CIS/variational CI prediction currently supports singlet energies and optical properties")
         from ase import Atoms
         from .cisd import correct_singlet_outputs, physical_integrals
         batch_size = 1  # Different molecules may have different valence dimensions.
@@ -71,15 +72,19 @@ def predict(model, molecules, gradients=(), triplets=None, batch_size=25):
                         grads[f"{kind}{n}"] = torch.autograd.grad(e.sum(), g.r, retain_graph=q < len(want) - 1)[0].detach()
             else:
                 with torch.no_grad():
-                    out = model(g, triplets=triplets, cis_reference=cisd)
-                    if cisd:
+                    if cisd or variational:
                         molecule = molecules[start]
                         if not isinstance(molecule, Atoms):
                             molecule = Atoms(numbers=molecule[0], positions=molecule[1])
                         packed, lowdin = physical_integrals(molecule)
-                        out = correct_singlet_outputs(out, torch.as_tensor(packed, device=dev, dtype=dtype)[None],
-                                                     torch.as_tensor(lowdin, device=dev, dtype=dtype)[None], model.metadata["cisd_eta_ev"],
-                                                     sort_roots=model.metadata.get("cisd_sort_roots", False))
+                        integrals = (torch.as_tensor(packed, device=dev, dtype=dtype)[None], torch.as_tensor(lowdin, device=dev, dtype=dtype)[None])
+                    if variational:
+                        out = model(g, triplets=False, ci_integrals=integrals)
+                    else:
+                        out = model(g, triplets=triplets, cis_reference=cisd)
+                        if cisd:
+                            out = correct_singlet_outputs(out, *integrals, model.metadata["cisd_eta_ev"],
+                                                         sort_roots=model.metadata.get("cisd_sort_roots", False))
                 grads = {}
             out = {k: v.detach() for k, v in out.items()}
             out["oscillator_strength"] = oscillator_strength(out["singlet_energy"], out["transition_dipole"]) if "transition_dipole" in out else None

@@ -1,0 +1,40 @@
+data:
+  singlets: data/qemfi_acrolein_tzvp_seed0/singlets.npz
+  ground_state: data/qemfi_acrolein_tzvp_seed0/ground_state.npz
+  cisd_integrals: data/qemfi_acrolein_tzvp_seed0_cisd
+  n_train: 0
+model:
+  n_states: 10
+  window: [16, 16]
+  channels: 128
+  n_layers: 2
+  cutoff: 5.0
+  cueq: false
+  eig_eps: 1.0e-3
+  eig_broadening_ev: null
+  electronic_backend: gradscf
+loss:
+  spectrum_only: true
+  spectrum_objective: energy_oscillator
+  spectrum_sigma_ev: 0.10
+  energy: 1.0
+  oscillator_strength: 1.0
+  gradient_states: 0
+  scale_states: 10
+training:
+  triplets: false
+  seed: 0
+  device: cuda
+  batch_size: 10
+  eval_batch_size: 10
+  lr: 1.0e-4
+  warmup_steps: 0
+  lr_patience: 50
+  patience: 50
+  max_epochs: 50
+  test: true
+  step_log: true
+  cisd_eta_ev: 0.10
+  cisd_warmup_epochs: 5
+  cisd_sort_roots: false
+out: runs/qemfi_gradscf_cisd_energy_oscillator

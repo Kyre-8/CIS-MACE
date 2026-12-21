@@ -8,7 +8,7 @@ from .encoder import ELEMENTS, FeatureNorm, MACEEncoder
 from .graph import Graph, scatter_mean, scatter_sum
 from .hamiltonian import MAX_Z, CISHead
 from .linalg import SymInvSqrt
-from .properties import GroundStateDipole, SpinOrbit, StateDipoles, dipole_operator
+from .properties import BOHR, GroundStateDipole, SpinOrbit, StateDipoles, dipole_operator
 
 DEFAULT_CONFIG = dict(n_states=10, window=(16, 16), channels=128, n_layers=2, cutoff=5.0, n_rbf=20, norm_eps=1.0, eig_eps=1e-3,
                       eht_scale=0.25)
@@ -42,7 +42,7 @@ class CISMACE(nn.Module):
 
     def __init__(self, n_states=10, window=(16, 16), channels=128, n_layers=2, cutoff=5.0, n_rbf=20, norm_eps=1.0, eig_eps=1e-3,
                  eht_scale=0.25, cueq=False, energy_shift=0.0, energy_scale=1.0, dipole_scale=1.0, s0_reference=None,
-                 eig_broadening_ev=None):
+                 eig_broadening_ev=None, electronic_backend="torch", ci_rank=0, ci_active=(4, 4)):
         super().__init__()
         # The head is in normalized energy units. BroadenedEigh adds a *squared* width to the squared gap.
         if eig_broadening_ev is not None:
@@ -53,6 +53,15 @@ class CISMACE(nn.Module):
                            norm_eps=norm_eps, eig_eps=eig_eps, eht_scale=eht_scale)
         if eig_broadening_ev is not None:
             self.config["eig_broadening_ev"] = float(eig_broadening_ev)
+        if electronic_backend != "torch":
+            self.config["electronic_backend"] = electronic_backend
+        if ci_rank not in (0, 2, 3) or len(ci_active) != 2 or any(int(k) != k or k < 1 for k in ci_active):
+            raise ValueError("Variational CI requires rank 2 or 3 and positive occupied/virtual active dimensions")
+        if ci_rank and electronic_backend != "torch":
+            raise ValueError("The variational CI solver uses the PyTorch backend")
+        self.ci_rank, self.ci_active = ci_rank, tuple(map(int, ci_active))
+        if ci_rank:
+            self.config.update(ci_rank=ci_rank, ci_active=self.ci_active)
         self.constants = dict(energy_shift=float(energy_shift), energy_scale=float(energy_scale), dipole_scale=float(dipole_scale),
                               s0_reference={int(k): float(v) for k, v in (s0_reference or {}).items()})
         self.n_states, self.cutoff = n_states, cutoff
@@ -62,7 +71,7 @@ class CISMACE(nn.Module):
         self.encoder = MACEEncoder(channels, n_layers, cutoff, cueq=cueq)
         self.norm = FeatureNorm(channels, norm_eps)
         self.rbf = RadialBasis(n_rbf, cutoff)
-        self.cis = CISHead(channels, n_states, n_rbf, window, eig_eps, eht_scale=eht_scale)
+        self.cis = CISHead(channels, n_states, n_rbf, window, eig_eps, eht_scale=eht_scale, electronic_backend=electronic_backend)
         self.dipoles = StateDipoles()
         self.soc = SpinOrbit()
         self.ground_dipole = GroundStateDipole(channels)
@@ -71,7 +80,7 @@ class CISMACE(nn.Module):
             ref[Z] = v
         self.register_buffer("s0_reference", ref, persistent=False)
 
-    def forward(self, g: Graph, triplets=True, properties=True, cis_reference=False):
+    def forward(self, g: Graph, triplets=True, properties=True, cis_reference=False, ci_integrals=None):
         z, r, i, j, batch, n_mol = g.args()
         bad = ~torch.isin(z, torch.tensor(ELEMENTS, device=z.device))
         if bool(bad.any()):
@@ -85,7 +94,21 @@ class CISMACE(nn.Module):
         s, v = self.norm(s, v)
         e0 = scatter_sum(self.s0(layer_scalars)[:, 0] + self.s0_atom_ref[z], batch, n_mol)        # eV, residual after the references
         e_ref = scatter_sum(self.s0_reference[z], batch, n_mol)
-        head = self.cis(s, v, z, r, i, j, batch, n_mol, rbf, fcut, unit, triplets=triplets)
+        head = self.cis(s, v, z, r, i, j, batch, n_mol, rbf, fcut, unit, triplets=triplets, orbitals_only=bool(self.ci_rank))
+        if self.ci_rank:
+            if triplets or cis_reference or ci_integrals is None:
+                raise ValueError("Variational CI requires singlet-only calculation and physical AO integral inputs")
+            from .variational_ci import active_integrals, solve_variational_ci
+
+            rc = r - scatter_mean(r, batch, n_mol)[batch]
+            operator = dipole_operator(rc, head["ell"], head["put"]) / BOHR
+            h, eri, dipole = active_integrals(head, *ci_integrals, operator, self.ci_active, c["energy_scale"])
+            gap, transition = solve_variational_ci(h, eri, dipole, self.ci_active[0], self.ci_rank, self.n_states, self.cis.eps)
+            out = dict(energy_s0=e_ref + e0.to(e_ref.dtype), energy_s0_residual=e0,
+                       singlet_energy=(gap + self.cis.offset) * c["energy_scale"] + c["energy_shift"])
+            if properties:
+                out["transition_dipole"] = transition * self.dipoles.log_gain[0].exp()
+            return out
         out = dict(energy_s0=e_ref + e0.to(e_ref.dtype), energy_s0_residual=e0,
                    singlet_energy=head["energy"] * c["energy_scale"] + c["energy_shift"])
         if triplets:

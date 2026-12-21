@@ -33,6 +33,7 @@ dependencies = [
 cueq-cu12 = ["cuequivariance>=0.13,<0.14", "cuequivariance-torch>=0.13,<0.14", "cuequivariance-ops-torch-cu12>=0.13,<0.14"]
 cueq-cu13 = ["cuequivariance>=0.13,<0.14", "cuequivariance-torch>=0.13,<0.14", "cuequivariance-ops-torch-cu13>=0.13,<0.14"]
 dev = ["pytest"]
+gradscf = ["gradscf==1.0.0"]
 
 [project.scripts]
 cismace-predict = "cismace.cli:predict_main"

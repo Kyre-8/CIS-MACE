@@ -24,9 +24,10 @@ from .loss import LossWeights, PaperLoss
 
 DEFAULTS = {
     "data": {"singlets": None, "triplets": None, "triplet_gradients": None, "ground_state": None, "n_train": 45000, "limit": 0,
-             "cisd_integrals": None},
+             "cisd_integrals": None, "ci_integrals": None},
     "model": {"n_states": 10, "window": [16, 16], "channels": 128, "n_layers": 2, "cutoff": 5.0, "n_rbf": 20, "norm_eps": 1.0,
-              "eig_eps": 1.0e-3, "eig_broadening_ev": None, "eht_scale": 0.25, "cueq": True},
+              "eig_eps": 1.0e-3, "eig_broadening_ev": None, "eht_scale": 0.25, "cueq": True, "electronic_backend": "torch",
+              "ci_rank": 0, "ci_active": [4, 4]},
     "loss": {**{k: getattr(LossWeights, k) for k in LossWeights.__dataclass_fields__}, "gradient_states": 3, "scale_states": 3,
              "excited_dipole_scale": 0.65, "spectrum_only": False, "spectrum_objective": "energy_dipole", "spectrum_sigma_ev": 0.10},
     "training": {"seed": 0, "batch_size": 100, "accumulate": 1, "eval_batch_size": 25, "lr": 2.0e-3, "weight_decay": 0.0, "warmup_steps": 1350,
@@ -66,13 +67,16 @@ def forward_with_grad(model, data, mol, n_grad, create_graph):
     g = data.graph(mol)
     if n_grad == 0:
         with torch.set_grad_enabled(create_graph):
+            if model.ci_rank:
+                return model(g, triplets=False, ci_integrals=data.ci_integrals.gather(mol)), {}
             cache = getattr(data, "cisd_integrals", None)
             weight = getattr(data, "cisd_weight", 1.0)
             if weight == 0:
                 cache = None
             out = model(g, triplets=data.triplets_enabled, cis_reference=cache is not None)
             if cache is not None:
-                out = correct_cached_outputs(out, cache, mol, data.cisd_eta_ev, weight=weight, sort_roots=data.cisd_sort_roots)
+                out = correct_cached_outputs(out, cache, mol, data.cisd_eta_ev, weight=weight, sort_roots=data.cisd_sort_roots,
+                                             electronic_backend=model.cis.electronic_backend)
             return out, {}
     g.r = g.r.detach().requires_grad_(True)
     out = model(g, triplets=data.triplets_enabled)
@@ -95,6 +99,8 @@ def build_model(cfg, scales, s0_reference, device):
 def train(cfg):
     T, L = cfg["training"], cfg["loss"]
     spectrum_only = L["spectrum_only"]
+    if cfg["model"].get("electronic_backend", "torch") == "gradscf" and L["gradient_states"] != 0:
+        raise ValueError("GradSCF bridge currently supports first-order parameter gradients only")
     if spectrum_only and (T["triplets"] or L["gradient_states"] != 0):
         raise ValueError("Spectrum-only training requires triplets=false and gradient_states=0")
     if not spectrum_only and not 1 <= L["gradient_states"] <= cfg["model"]["n_states"]:
@@ -108,11 +114,20 @@ def train(cfg):
     torch.backends.cuda.matmul.allow_tf32 = not T["fp32"]
     device = torch.device(T["device"])
     D = cfg["data"]
+    ci_rank = cfg["model"].get("ci_rank", 0)
+    ci_integrals = D.get("ci_integrals")
+    if ci_rank:
+        if not ci_integrals or D["cisd_integrals"] or not spectrum_only or T["triplets"] or L["gradient_states"]:
+            raise ValueError("Variational CI training requires its own AO integrals and a singlet optical objective")
+    elif ci_integrals:
+        raise ValueError("ci_integrals requires a variational CI rank")
     if D["cisd_integrals"] and (not spectrum_only or T["triplets"]):
         raise ValueError("CIS(D) training currently supports singlet spectrum objectives with no coordinate gradients")
     data = TrainingData(D["singlets"], D["triplets"], D["triplet_gradients"], D["ground_state"], device, n_states=cfg["model"]["n_states"],
                         n_train=D["n_train"], limit=D["limit"], cutoff=cfg["model"]["cutoff"], excited_dipole_scale=L["excited_dipole_scale"],
                         triplets_enabled=T["triplets"])
+    if ci_rank:
+        data.ci_integrals = IntegralCache(ci_integrals, data.names, device)
     if D["cisd_integrals"]:
         if not np.isfinite(T["cisd_eta_ev"]) or T["cisd_eta_ev"] < 0:
             raise ValueError("CIS(D) reciprocal regularization width must be nonnegative")
@@ -229,6 +244,7 @@ def train(cfg):
                                                               seed=T["seed"], training_molecules=len(train_idx), triplets=T["triplets"],
                                                               optimizer_steps=step, spectrum_only=spectrum_only, spectrum_objective=L["spectrum_objective"],
                                                               spectrum_sigma_ev=L["spectrum_sigma_ev"], cisd=bool(D["cisd_integrals"]),
+                                                              ci_rank=ci_rank, ci_active=tuple(cfg["model"].get("ci_active", (4, 4))) if ci_rank else None,
                                                               cisd_eta_ev=T["cisd_eta_ev"] if D["cisd_integrals"] else None,
                                                               cisd_warmup_epochs=T["cisd_warmup_epochs"] if D["cisd_integrals"] else 0,
                                                               cisd_sort_roots=T["cisd_sort_roots"] if D["cisd_integrals"] else False))

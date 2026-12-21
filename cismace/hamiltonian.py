@@ -186,14 +186,23 @@ class CISHead(nn.Module):
     A^S_ia,jb = δ_ij δ_ab (ε_a − ε_i) + 2(ia|jb) − (ij|ab) + C δ, A^T without the exchange term. Returns the head-unit energies of the
     K lowest singlets and triplets, their amplitudes Y (mol, occ, virt, K) and the orbitals of the window."""
 
-    def __init__(self, F, n_states, n_rbf, window=(16, 16), eig_eps=1e-3, pad=100.0, eht_scale=0.25):
+    def __init__(self, F, n_states, n_rbf, window=(16, 16), eig_eps=1e-3, pad=100.0, eht_scale=0.25, electronic_backend="torch"):
         super().__init__()
         self.K, self.window, self.eps, self.pad = n_states, tuple(window), eig_eps, pad
+        if electronic_backend not in ("torch", "gradscf"):
+            raise ValueError(f"Unknown electronic backend: {electronic_backend}")
+        self.electronic_backend = electronic_backend
         self.integrals = TwoElectronIntegrals(F, n_rbf)                       # (built before the Fock blocks: the order of random initialisation)
         self.offset = nn.Parameter(torch.tensor(-1.0))                        # the constant C of the CIS matrix (head units)
         self.fock = EffectiveFock(F, n_rbf, eht_scale=eht_scale, pad=pad)
 
-    def forward(self, s, v, z, r, i, j, batch, n_mol, rbf, fcut, unit, triplets=True):
+    def _eigh(self, matrix, valid, nroots=None):
+        if self.electronic_backend == "gradscf":
+            from .gradscf_backend import eigh
+            return eigh(matrix, valid, self.eps, nroots)
+        return BroadenedEigh.apply(matrix, self.eps)
+
+    def forward(self, s, v, z, r, i, j, batch, n_mol, rbf, fcut, unit, triplets=True, orbitals_only=False):
         K, (mo, mv) = self.K, self.window
         dev = s.device
         put = BlockScatter(z, batch, n_mol, i, j)
@@ -203,8 +212,10 @@ class CISHead(nn.Module):
         atoms = int(count.max())
         on = self.integrals.atom(s)
         Fm = self.fock(s, v, z, r, i, j, batch, rbf, fcut, unit, put)
-        eps, C = BroadenedEigh.apply(Fm, self.eps)
+        eps, C = self._eigh(Fm, torch.arange(N, device=dev)[None] < size[:, None])
         nocc = scatter_sum(torch.where(z > 1, z - 2, torch.ones_like(z)), batch, n_mol) // 2
+        if orbitals_only:
+            return dict(C=C, eps=eps, nocc=nocc, ell=0.5 * nn.functional.softplus(on[:, :1]), put=put)
         io = nocc[:, None] - 1 - torch.arange(mo, device=dev)                  # HOMO, HOMO−1, …
         iv = nocc[:, None] + torch.arange(mv, device=dev)                      # LUMO, LUMO+1, …
         exists = ((io >= 0)[:, :, None] & (iv < size[:, None])[:, None]).reshape(n_mol, mo * mv).to(s.dtype)
@@ -241,11 +252,11 @@ class CISHead(nn.Module):
         mask = exists[:, None] * exists[:, :, None]
         lift = torch.diag_embed(self.pad * (1 - exists))                       # configurations outside the molecule's orbitals
         A = (torch.diag_embed(gap) + fock + 2 * exchange - coulomb) * mask
-        L, Y = BroadenedEigh.apply(A + lift, self.eps)
+        L, Y = self._eigh(A + lift, exists.bool(), K)
         out = dict(energy=L[:, :K] + self.offset, Y=Y[:, :, :K].reshape(n_mol, mo, mv, K), Co=Co, Cv=Cv, C=C, eps=eps, nocc=nocc,
                    ell=0.5 * nn.functional.softplus(on[:, :1]), put=put)
         if triplets:
             At = (torch.diag_embed(gap) + fock - coulomb) * mask
-            Lt, Yt = BroadenedEigh.apply(At + lift, self.eps)
+            Lt, Yt = self._eigh(At + lift, exists.bool(), K)
             out.update(triplet_energy=Lt[:, :K] + self.offset, Yt=Yt[:, :, :K].reshape(n_mol, mo, mv, K))
         return out

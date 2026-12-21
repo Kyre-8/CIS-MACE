@@ -156,12 +156,22 @@ def singlet_doubles(eo, ev, ovov, ooov, ovvv, energy, amplitude, eta=0.0):
     return direct_energy, indirect
 
 
-def singlet_correction(out, packed, lowdin, eta_ev):
+def singlet_correction(out, packed, lowdin, eta_ev, electronic_backend="torch"):
     """Full valence doubles correction; zero-extend the active-window CIS amplitudes."""
     n = int(out["cis_basis_size"][0])
     occ = int(out["cis_nocc"][0])
     if not torch.all(out["cis_basis_size"] == n) or not torch.all(out["cis_nocc"] == occ):
         raise ValueError("The batched CIS(D) correction requires homogeneous valence dimensions")
+    if electronic_backend == "gradscf":
+        from .gradscf_backend import doubles
+        coefficients = lowdin @ out["cis_orbitals_lowdin"][:, :n, :n]
+        orbital = out["cis_orbital_energies_ev"][:, :n] / HARTREE
+        amplitude = out["cis_singlet_amplitudes"][:, :occ, :n - occ]
+        amplitude = torch.nn.functional.pad(amplitude, (0, 0, 0, n - occ - amplitude.shape[2], 0, occ - amplitude.shape[1]))
+        # The original active window stores HOMO first; GradSCF uses ascending occupied orbitals.
+        amplitude = amplitude.flip(1).permute(0, 3, 1, 2)
+        return doubles(coefficients, orbital, out["singlet_energy"] / HARTREE, amplitude, packed,
+                       occ, eta_ev / HARTREE) * HARTREE
     order = torch.cat((torch.arange(occ - 1, -1, -1, device=packed.device), torch.arange(occ, n, device=packed.device)))
     coefficients = lowdin @ out["cis_orbitals_lowdin"][:, :n, :n].index_select(-1, order)
     orbital = out["cis_orbital_energies_ev"][:, :n].index_select(-1, order) / HARTREE
@@ -203,13 +213,13 @@ def apply_correction(out, correction, weight=1.0, sort_roots=False):
     return sort_singlet_outputs(out) if sort_roots else out
 
 
-def correct_singlet_outputs(out, packed, lowdin, eta_ev, weight=1.0, sort_roots=False):
+def correct_singlet_outputs(out, packed, lowdin, eta_ev, weight=1.0, sort_roots=False, electronic_backend="torch"):
     """Apply a correction for one homogeneous group; optionally sort the resulting state labels."""
-    correction = singlet_correction(out, packed, lowdin, eta_ev)
+    correction = singlet_correction(out, packed, lowdin, eta_ev, electronic_backend)
     return apply_correction(out, correction, weight, sort_roots)
 
 
-def correct_cached_outputs(out, cache, mol, eta_ev, weight=1.0, sort_roots=False):
+def correct_cached_outputs(out, cache, mol, eta_ev, weight=1.0, sort_roots=False, electronic_backend="torch"):
     """Compute homogeneous correction groups within an arbitrary molecular batch."""
     groups = cache.groups(mol)
     chunks = []
@@ -217,7 +227,7 @@ def correct_cached_outputs(out, cache, mol, eta_ev, weight=1.0, sort_roots=False
     for positions in groups:
         group = {key: out[key].index_select(0, positions) for key in keys}
         packed, lowdin = cache.gather(mol.index_select(0, positions))
-        chunks.append(singlet_correction(group, packed, lowdin, eta_ev))
+        chunks.append(singlet_correction(group, packed, lowdin, eta_ev, electronic_backend))
     correction = torch.cat(chunks).index_select(0, torch.cat(groups).argsort())
     out = apply_correction(out, correction, weight, sort_roots)
     # Only fixed-size state data are kept in training/validation batches of mixed sizes.
